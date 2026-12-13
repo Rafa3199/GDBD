@@ -35,4 +35,4 @@ Recursos removidos:
 - Prefixos/arquivos removidos: `raw/`, `clean/`, `curated/` e `athena-results/`.
 - Database removido: `datalake_mancity`.
 - Tabelas removidas: `raw_premier`, `clean_premier` e `man_city`.
-- Outros recursos: `Glue Jobs, Crawlers`.
+- Outros recursos: `Glue Jobs`, `Crawlers`.
