@@ -85,7 +85,7 @@ GROUP BY year, month
 ORDER BY year, month;
 
 -- ============================================================
--- 3. OITO RESPOSTAS PARA entrega.json
+-- 3. Perguntas Finais | .parquet
 -- ============================================================
 
 -- 3.1 jogos
@@ -141,6 +141,68 @@ WITH partidas AS (
     FROM datalake_city.manchester_city
 ),
 sequencias AS (
+    SELECT
+        grupo,
+        SUM(CASE WHEN pontos > 0 THEN 1 ELSE 0 END) AS tamanho
+    FROM partidas
+    GROUP BY grupo
+)
+SELECT COALESCE(MAX(tamanho), 0) AS maior_sequencia_invicta
+FROM sequencias;
+
+-- ============================================================
+-- 4. Perguntas Finais | .csv
+-- ============================================================
+
+-- 4.1 jogos
+SELECT COUNT(*) AS jogos
+FROM datalake_city.premier_clean_city;
+
+-- 4.2 pontos
+SELECT SUM(pontos) AS pontos
+FROM datalake_city.premier_clean_city;
+
+-- 4.3 saldo_gols
+SELECT SUM(gols_pro) - SUM(gols_contra) AS saldo_gols
+FROM datalake_city.premier_clean_city;
+
+-- 4.4 pontos_casa
+SELECT SUM(pontos) AS pontos_casa
+FROM datalake_city.premier_clean_city
+WHERE casa = TRUE;
+
+-- 4.5 pontos_fora
+SELECT SUM(pontos) AS pontos_fora
+FROM datalake_city.premier_clean_city
+WHERE casa = FALSE;
+
+-- 4.6 maior_vitoria_saldo
+SELECT COALESCE(
+    MAX(CASE WHEN gols_pro > gols_contra THEN gols_pro - gols_contra END),
+    0
+) AS maior_vitoria_saldo
+FROM datalake_city.premier_clean_city;
+
+-- 4.7 melhor_mes
+SELECT
+    DATE_FORMAT(data, '%Y-%m') AS melhor_mes,
+    SUM(pontos) AS pontos_no_mes
+FROM datalake_city.premier_clean_city
+GROUP BY 1
+ORDER BY pontos_no_mes DESC, melhor_mes ASC
+LIMIT 1;
+
+-- 4.8 maior_sequencia_invicta
+WITH partidas AS (
+    SELECT
+        data,
+        pontos,
+        SUM(CASE WHEN pontos = 0 THEN 1 ELSE 0 END) OVER (
+            ORDER BY data
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS grupo
+    FROM datalake_city.premier_clean_city
+), sequencias AS (
     SELECT
         grupo,
         SUM(CASE WHEN pontos > 0 THEN 1 ELSE 0 END) AS tamanho
