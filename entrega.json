@@ -24,6 +24,6 @@
     "39ddfb59-8b39-4548-b4af-faf2b1d63cfd",
     "c296c5a7-a547-46bb-918d-9bacaff62a54"
   ],
-  "bytes_csv": 0,
-  "bytes_parquet_particionado": 7,43 KB
+  "bytes_csv": 22.2 KB,
+  "bytes_parquet_particionado": 7.43 KB
 }
