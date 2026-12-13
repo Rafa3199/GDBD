@@ -3,39 +3,121 @@
 -- Database: datalake_mancity
 
 -- ============================================================
--- 1. OITO RESPOSTAS PARA entrega.json
+-- 1. Executar o CTAS da Curated
+-- ============================================================
+CREATE TABLE datalake_city.manchester_city
+WITH (
+    format = 'PARQUET',
+    write_compression = 'SNAPPY',
+    external_location = 's3://gdbd-projeto-rfs3199/curated/manchester_city/',
+    partitioned_by = ARRAY['year', 'month']
+)
+AS
+WITH jogos_clube AS (
+    -- Manchester City como mandante: os gols da casa são os gols do City.
+    SELECT
+        data,
+        visitante AS adversario,
+        true AS casa,
+        gols_mandante AS gols_pro,
+        gols_visitante AS gols_contra
+    FROM datalake_city.premier_f646879aa7f520c7d79ad3119243b71b
+    WHERE mandante = 'Manchester City FC'
+
+    UNION ALL
+
+    -- Manchester City como visitante: os gols do visitante são os gols do City.
+    SELECT
+        data,
+        mandante AS adversario,
+        false AS casa,
+        gols_visitante AS gols_pro,
+        gols_mandante AS gols_contra
+    FROM datalake_city.premier_f646879aa7f520c7d79ad3119243b71b
+    WHERE visitante = 'Manchester City FC'
+),
+com_pontos AS (
+    SELECT
+        data,
+        adversario,
+        casa,
+        gols_pro,
+        gols_contra,
+        CASE
+            WHEN gols_pro > gols_contra THEN 3
+            WHEN gols_pro = gols_contra THEN 1
+            ELSE 0
+        END AS pontos
+    FROM jogos_clube
+)
+SELECT
+    data,
+    adversario,
+    casa,
+    gols_pro,
+    gols_contra,
+    pontos,
+    CAST(year(data) AS VARCHAR) AS year,
+    date_format(data, '%m') AS month
+FROM com_pontos;
+
+-- ============================================================
+-- 2. Validar a camada Curated
+-- ============================================================
+-- 2.1 linhas
+SELECT COUNT(*) AS jogos_do_clube
+FROM datalake_city.manchester_city;
+
+-- 2.2 completo
+SELECT *
+FROM datalake_city.manchester_city
+ORDER BY data;
+
+-- 2.3 jogos
+SELECT casa, COUNT(*) AS quantidade
+FROM datalake_city.manchester_city
+GROUP BY casa;
+
+-- 2.4 mês/ano info
+SELECT year, month, COUNT(*) AS jogos, SUM(pontos) AS pontos
+FROM datalake_city.manchester_city
+GROUP BY year, month
+ORDER BY year, month;
+
+-- ============================================================
+-- 3. OITO RESPOSTAS PARA entrega.json
 -- ============================================================
 
--- 1.1 jogos
+-- 3.1 jogos
 SELECT COUNT(*) AS jogos
 FROM datalake_mancity.man_city_matches;
 
--- 1.2 pontos
+-- 3.2 pontos
 SELECT SUM(pontos) AS pontos
 FROM datalake_mancity.man_city_matches;
 
--- 1.3 saldo_gols
+-- 3.3 saldo_gols
 SELECT SUM(gols_pro) - SUM(gols_contra) AS saldo_gols
 FROM datalake_mancity.man_city_matches;
 
--- 1.4 pontos_casa
+-- 3.4 pontos_casa
 SELECT SUM(pontos) AS pontos_casa
 FROM datalake_mancity.man_city_matches
 WHERE casa = true;
 
--- 1.5 pontos_fora
+-- 3.5 pontos_fora
 SELECT SUM(pontos) AS pontos_fora
 FROM datalake_mancity.man_city_matches
 WHERE casa = false;
 
--- 1.6 maior_vitoria_saldo
+-- 3.6 maior_vitoria_saldo
 SELECT COALESCE(
     MAX(CASE WHEN gols_pro > gols_contra THEN gols_pro - gols_contra END),
     0
 ) AS maior_vitoria_saldo
 FROM datalake_mancity.man_city_matches;
 
--- 1.7 melhor_mes
+-- 3.7 melhor_mes
 -- Em caso de empate de pontos, o mês mais antigo vence.
 SELECT
     date_format(data, '%Y-%m') AS melhor_mes,
@@ -45,7 +127,7 @@ GROUP BY 1
 ORDER BY pontos_no_mes DESC, melhor_mes ASC
 LIMIT 1;
 
--- 1.8 maior_sequencia_invicta
+-- 3.8 maior_sequencia_invicta
 -- Uma derrota aumenta o identificador do grupo; vitórias e empates contam na sequência.
 WITH partidas AS (
     SELECT
