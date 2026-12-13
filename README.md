@@ -31,8 +31,8 @@ Os resultados devem ser iguais. A consulta na Raw precisa ler o arquivo textual 
 
 Recursos removidos:
 
-- Bucket S3: **[PREENCHER NOME DO BUCKET]**.
+- Bucket S3: `gdbd-projeto-rfs3199`.
 - Prefixos/arquivos removidos: `raw/`, `clean/`, `curated/` e `athena-results/`.
 - Database removido: `datalake_mancity`.
-- Tabelas removidas: `raw_premier`, `clean_matches` e `man_city_matches`.
-- Outros recursos (Glue Jobs/Crawlers/roles), se criados: **[PREENCHER OU INFORMAR QUE NÃO FORAM CRIADOS]**.
+- Tabelas removidas: `raw_premier`, `clean_premier` e `man_city`.
+- Outros recursos: `Glue Jobs, Crawlers`.
