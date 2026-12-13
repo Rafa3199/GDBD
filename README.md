@@ -16,14 +16,10 @@ O formato Parquet foi escolhido por ser colunar e permitir leitura seletiva das 
 
 ## Comparação CSV x Parquet
 
-Consulta comparada: soma dos pontos do Manchester City em dezembro de 2024.
-
-- Resultado na Raw (CSV): **8 pontos**.
-- `Data scanned` na Raw: **[PREENCHER]** bytes.
-- Resultado na Curated (Parquet particionado): **8 pontos**.
-- `Data scanned` na Curated: **[PREENCHER]** bytes.
-- Query execution ID da consulta Raw: **[PREENCHER]**.
-- Query execution ID da consulta Curated: **[PREENCHER]**.
+| Tabela | Formato | Particionada? | Data scanned |
+|---|---|---|---|
+| jogos_raw | CSV | não | 22.2 KB |
+| jogos_curated | Parquet | sim (`year`, `month`) | 7.43 KB |
 
 Os resultados devem ser iguais. A consulta na Raw precisa ler o arquivo textual e calcular os pontos a partir do placar e da condição de mandante/visitante. Na Curated, os pontos já estão calculados. Como o formato é Parquet, o Athena pode ler apenas as colunas necessárias; além disso, o filtro por `year` e `month` permite o *partition pruning*, descartando os demais meses antes da leitura.
 
