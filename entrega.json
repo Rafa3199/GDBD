@@ -3,7 +3,7 @@
   "integrantes": [
     { "matricula": "2024001", "nome": "Nome do aluno" }
   ],
-  "clube": "Rode: python3 tools/trabalho/trabalho.py clube <matricula do 1o integrante>",
+  "clube": "Rode: python3 tools/trabalho/trabalho.py clube 2025000652",
   "respostas": {
     "jogos": 0,
     "pontos": 0,
