@@ -1,196 +1,452 @@
-# Trabalho final GDBD — Passo a passo: Manchester City FC
+# Trabalho final GDBD — Passo a passo AWS: Manchester City FC
 
-> **Objetivo:** montar o Data Lake da temporada 2024/25 com as três camadas `Raw → Clean → Curated`, responder às oito perguntas sobre o Manchester City FC e medir a diferença de leitura entre CSV e Parquet particionado.
+> **Como usar este roteiro**
 >
-> **Caminho adotado neste roteiro:** usar o Athena com `DDL` e `CTAS` para criar as tabelas e transformar os dados. Essa rota é aceita pelo enunciado e evita depender de Glue Job/Crawler. O Athena registra as tabelas criadas no Glue Data Catalog.
+> 1. Siga os passos na ordem, trabalhando na sua própria conta AWS.
+> 2. A infraestrutura é criada no **Amazon S3, AWS Glue, IAM e Athena**, como no Lab 07.
+> 3. Os comandos de terminal ficam nos blocos de preparação e configuração mais longos (CSV, bucket e IAM). A criação dos Crawlers e do Glue Job é feita pelo console AWS.
+> 4. O Athena entra depois que Raw e Clean estiverem no Data Catalog: será usado para criar a camada Curated, responder às perguntas e medir os bytes lidos.
+>
+> **Arquitetura escolhida:** Raw (CSV no S3) → Clean (Glue Job / Parquet) → Curated (Athena CTAS / Parquet particionado). Os Crawlers catalogam Raw e Clean; o CTAS registra automaticamente a tabela Curated no Glue Data Catalog.
 
-**Região AWS:** N. Virginia (`us-east-1`). Faça os passos na mesma conta AWS e região.
+**Região AWS:** N. Virginia (`us-east-1`). Use a mesma região durante todo o trabalho.
 
-## 0. Preparar o ambiente
+**Console AWS:** <https://console.aws.amazon.com/>  
+**AWS CloudShell:** <https://us-east-1.console.aws.amazon.com/cloudshell/home?region=us-east-1>
 
-Defina as variáveis:
+O roteiro segue o enunciado: Raw deve conter os 380 jogos; Clean deve corrigir os tipos e retirar jogos sem placar; Curated deve conter uma linha por jogo do Manchester City e ser particionada por `year` e `month`.
+
+---
+
+## 0. Preparar o CSV e definir as variáveis
+
+Você precisa do CSV dos 380 jogos da Premier League 2024/25, com este cabeçalho:
+
+```csv
+Date,HomeTeam,AwayTeam,FTHG,FTAG
+```
+
+Se já tiver o arquivo `.csv` original, use-o. Não envie uma tabela Markdown com barras `|`: o S3 deve receber um CSV de verdade, separado por vírgulas.
+
+Se precisar gerar o CSV a partir da mesma fonte usada no Lab 07, abra o CloudShell e rode:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/obernardocosta/data/main/football/premier-league/2024-25/en.1.json \
+  | python3 -c "
+import json,sys,csv
+j=json.load(sys.stdin)
+w=csv.writer(sys.stdout)
+w.writerow(['Date','HomeTeam','AwayTeam','FTHG','FTAG'])
+for m in j['matches']:
+    ft=(m.get('score') or {}).get('ft') or [None,None]
+    w.writerow([m.get('date'),m.get('team1'),m.get('team2'),ft[0],ft[1]])
+" > premier.csv
+```
+
+Se o CSV estiver no seu computador, no CloudShell use **Actions > Upload file** para enviá-lo. Depois, renomeie-o para `premier.csv`, se necessário.
+
+Confira o cabeçalho e a quantidade de linhas:
+
+```bash
+head -n 3 premier.csv
+wc -l premier.csv
+```
+
+**Como saber que deu certo:** o arquivo tem o cabeçalho indicado e `wc -l` retorna **381** (uma linha de cabeçalho + 380 jogos).
+
+Agora defina as variáveis que serão usadas nos próximos passos:
 
 ```bash
 export REGION="us-east-1"
 export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 export BUCKET="gdbd-mancity-${ACCOUNT_ID}-$RANDOM"
-export DB="datalake_mancity"
+export DB="datalake_city"
+export ROLE="GlueManchesterCityRole"
+export JOB="job-city-raw-to-clean"
 
 echo "Bucket: $BUCKET"
 echo "Database: $DB"
+echo "Role: $ROLE"
 ```
-Anote o nome do bucket. Ele será usado nos próximos passos.
 
-## 1. Criar o bucket e carregar a camada Raw
+**Anote o nome do bucket exibido.** Você precisará dele nos parâmetros do Glue Job e no SQL do Athena. O nome precisa ser único globalmente; se a criação do bucket disser que o nome já existe, gere outro valor para `BUCKET` e repita.
 
-**Porquê:** a camada **Raw** guarda o arquivo original, sem alterar nomes de times, datas ou placares. Ela permite refazer as transformações a partir da fonte.
+## 1. Criar o bucket S3 e carregar a camada Raw
 
-Crie o bucket e envie o CSV para a pasta `raw/premier/`:
+**Porquê:** a camada **Raw** guarda o CSV original, sem corrigir nomes, datas ou placares. Ela é a fonte para reprocessar as demais camadas.
+
+Crie o bucket e envie o arquivo para uma pasta exclusiva da camada Raw:
 
 ```bash
 aws s3 mb "s3://$BUCKET" --region "$REGION"
-aws s3 cp premier.csv "s3://$BUCKET/raw/premier/premier.csv"
+aws s3 cp premier.csv "s3://$BUCKET/raw/premier_raw/premier.csv"
 ```
 
-**Como saber que deu certo:** abra o [Amazon S3](https://console.aws.amazon.com/s3/), entre no bucket criado e confira se existe `raw/premier/premier.csv`.
+**No console:**
 
-## 2. Criar o database e catalogar o CSV Raw
+1. Abra o [Amazon S3](https://console.aws.amazon.com/s3/).
+2. Entre no bucket criado.
+3. Confira o objeto `raw/premier_raw/premier.csv`.
 
-**Porquê:** o database organiza as tabelas do Data Lake. A tabela Raw informa ao Athena como interpretar as cinco colunas do CSV.
+A estrutura do bucket será construída ao longo do trabalho. Ao final, ela deverá se parecer com isto:
+
+```text
+s3://SEU-BUCKET/
+├── raw/
+│   └── premier_raw/
+│       └── premier.csv
+├── scripts/
+│   └── raw_to_clean.py
+├── clean/
+│   └── premier_clean/
+├── curated/
+│   └── manchester_city/
+└── athena-results/
+```
+
+**Como saber que deu certo:** o arquivo `premier.csv` aparece no caminho `raw/premier_raw/` do bucket.
+
+## 2. Criar o database no Glue Data Catalog
+
+**Porquê:** o database agrupa as tabelas Raw, Clean e Curated no catálogo que será usado pelo Athena.
+
+**No console:**
+
+1. Abra o [AWS Glue](https://console.aws.amazon.com/glue/), na região `us-east-1`.
+2. No menu lateral, entre em **Data Catalog > Databases**.
+3. Clique em **Add database**.
+4. Em **Name**, informe `datalake_city`.
+5. Clique em **Create database**.
+
+**Como saber que deu certo:** `datalake_city` aparece na lista de databases.
+
+<details>
+<summary>Prefere o terminal? Criar o database com AWS CLI</summary>
+
+```bash
+aws glue create-database --database-input "{\"Name\":\"$DB\"}"
+```
+
+</details>
+
+## 3. Criar a role e as permissões IAM para Glue
+
+**Porquê:** o Glue precisa de uma role que permita ao serviço assumir a identidade e ler o CSV da Raw, gravar os arquivos Parquet na Clean e executar o Crawler. A política abaixo limita o acesso S3 ao bucket deste trabalho.
+
+No CloudShell, crie a trust policy e a role:
+
+```bash
+cat > glue-trust.json <<'JSON'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {"Service": "glue.amazonaws.com"},
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+JSON
+
+if ! aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
+  aws iam create-role \
+    --role-name "$ROLE" \
+    --assume-role-policy-document file://glue-trust.json
+fi
+
+aws iam attach-role-policy \
+  --role-name "$ROLE" \
+  --policy-arn arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+```
+
+Agora crie uma política de acesso S3 para o bucket deste trabalho:
+
+```bash
+cat > city-s3-access.json <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BucketAccess",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:ListBucketMultipartUploads"
+      ],
+      "Resource": "arn:aws:s3:::$BUCKET"
+    },
+    {
+      "Sid": "ObjectAccess",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": "arn:aws:s3:::$BUCKET/*"
+    }
+  ]
+}
+JSON
+
+aws iam put-role-policy \
+  --role-name "$ROLE" \
+  --policy-name ManchesterCityS3Access \
+  --policy-document file://city-s3-access.json
+
+sleep 15
+```
+
+**Como saber que deu certo:**
+
+1. Abra o [IAM](https://console.aws.amazon.com/iam/) > **Roles**.
+2. Entre em `GlueManchesterCityRole`.
+3. Em **Permissions**, confira a política gerenciada `AWSGlueServiceRole` e a política em linha `ManchesterCityS3Access`.
+4. Em **Trust relationships**, confira que o serviço `glue.amazonaws.com` pode assumir a role.
+
+> Se a conta não permitir criar roles ou políticas IAM, a execução do Glue poderá ser bloqueada. O enunciado prevê uma rota alternativa com CTAS no Athena para Clean e Curated; nesse cenário, registre a restrição e a justificativa no README. Não remova políticas de outras aulas.
+
+## 4. Catalogar a camada Raw com um Glue Crawler
+
+**Porquê:** o Crawler lê a estrutura do CSV no S3 e registra a tabela `premier_raw` no Glue Data Catalog. Assim, o Athena consegue consultar a camada original.
+
+**No console:**
+
+1. Abra o [AWS Glue](https://console.aws.amazon.com/glue/).
+2. No menu lateral, entre em **Data Catalog > Crawlers** e clique em **Create crawler**.
+3. **Name:** `crawler-city-raw`. Avance.
+4. Em **Data source**, clique em **Add a data source**, escolha **S3** e informe:
+   `s3://SEU-BUCKET/raw/premier_raw/`
+   Substitua `SEU-BUCKET` pelo nome definido no passo 0. Confirme e avance.
+5. Em **IAM role**, escolha `GlueManchesterCityRole`.
+6. Em **Target database**, escolha `datalake_city`.
+7. Deixe o agendamento como **On demand**.
+8. Revise e clique em **Create crawler**.
+9. Na lista de Crawlers, selecione `crawler-city-raw` e clique em **Run**.
+10. Aguarde o estado voltar para **Ready**.
+
+**Como saber que deu certo:** em **Data Catalog > Tables**, dentro do database `datalake_city`, aparece a tabela `premier_raw`.
+
+Valide no Athena mais adiante, depois de configurar o local dos resultados. A tabela deve ter cinco colunas correspondentes ao CSV: `date`, `hometeam`, `awayteam`, `fthg` e `ftag` (os nomes podem aparecer em letras minúsculas no catálogo).
+
+<details>
+<summary>Prefere o terminal? Criar e executar o Crawler com AWS CLI</summary>
+
+```bash
+aws glue create-crawler \
+  --name crawler-city-raw \
+  --role "arn:aws:iam::${ACCOUNT_ID}:role/$ROLE" \
+  --database-name "$DB" \
+  --targets "{\"S3Targets\":[{\"Path\":\"s3://$BUCKET/raw/premier_raw/\"}]}"
+
+aws glue start-crawler --name crawler-city-raw
+aws glue get-crawler --name crawler-city-raw --query 'Crawler.State'
+```
+
+</details>
+
+## 5. Transformar Raw → Clean com um Glue Job
+
+**Porquê:** a camada **Clean** padroniza os nomes dos times, transforma a data em `date`, os gols em inteiros, remove linhas sem data/placar e grava o resultado em Parquet.
+
+### 5a. Preparar o script PySpark e enviá-lo ao S3
+
+No CloudShell, crie o script `raw_to_clean.py`:
+
+```bash
+cat > raw_to_clean.py <<'PY'
+import sys
+from pyspark.context import SparkContext
+from awsglue.context import GlueContext
+from awsglue.utils import getResolvedOptions
+from pyspark.sql import functions as F
+
+args = getResolvedOptions(sys.argv, ["INPUT", "OUTPUT"])
+
+sc = SparkContext.getOrCreate()
+glue_context = GlueContext(sc)
+spark = glue_context.spark_session
+
+# Lê o CSV original sem inferência automática de tipos.
+raw = spark.read.option("header", True).option("inferSchema", False).csv(args["INPUT"])
+
+# Padroniza nomes e tipos. Espaços repetidos nos nomes dos clubes viram um só.
+clean = raw.select(
+    F.to_date(F.trim(F.col("Date")), "yyyy-MM-dd").alias("data"),
+    F.regexp_replace(F.trim(F.col("HomeTeam")), r"\s+", " ").alias("mandante"),
+    F.regexp_replace(F.trim(F.col("AwayTeam")), r"\s+", " ").alias("visitante"),
+    F.trim(F.col("FTHG")).cast("int").alias("gols_mandante"),
+    F.trim(F.col("FTAG")).cast("int").alias("gols_visitante")
+).filter(
+    F.col("data").isNotNull()
+    & F.col("mandante").isNotNull()
+    & F.col("visitante").isNotNull()
+    & (F.col("mandante") != "")
+    & (F.col("visitante") != "")
+    & F.col("gols_mandante").isNotNull()
+    & F.col("gols_visitante").isNotNull()
+)
+
+clean.write.mode("overwrite").option("compression", "snappy").parquet(args["OUTPUT"])
+PY
+
+aws s3 cp raw_to_clean.py "s3://$BUCKET/scripts/raw_to_clean.py"
+```
+
+**Como saber que deu certo:** em S3, o objeto `scripts/raw_to_clean.py` aparece no bucket.
+
+### 5b. Criar e executar o Glue Job no console
+
+1. No [AWS Glue](https://console.aws.amazon.com/glue/), abra **ETL jobs** (ou **Jobs**) > **Script editor**.
+2. Escolha o mecanismo **Spark** e clique em **Create script** (ou **Start fresh**).
+3. Apague o código de exemplo e cole o conteúdo de `raw_to_clean.py`. Para exibir o arquivo no CloudShell, use `cat raw_to_clean.py`.
+4. Abra **Job details** e configure:
+
+   | Campo | Valor |
+   |---|---|
+   | Name | `job-city-raw-to-clean` |
+   | IAM Role | `GlueManchesterCityRole` |
+   | Glue version | `Glue 4.0` |
+   | Worker type | `G.1X` |
+   | Requested number of workers | `2` |
+
+5. Em **Advanced properties > Job parameters**, adicione estes parâmetros. Troque `SEU-BUCKET` pelo bucket real:
+
+   | Key | Value |
+   |---|---|
+   | `--INPUT` | `s3://SEU-BUCKET/raw/premier_raw/` |
+   | `--OUTPUT` | `s3://SEU-BUCKET/clean/premier_clean/` |
+
+6. Clique em **Save** e depois em **Run**.
+7. Abra a aba **Runs** e aguarde o estado **Succeeded**.
+
+**Como saber que deu certo:** a execução do Glue Job está como `Succeeded` e o S3 contém arquivos `.parquet` em `clean/premier_clean/`.
+
+> Não avance para o Crawler Clean antes de o Job terminar. Se o Crawler executar antes de os Parquet existirem, não encontrará a tabela/estrutura esperada.
+
+<details>
+<summary>Prefere o terminal? Criar e executar o Glue Job com AWS CLI</summary>
+
+```bash
+aws glue create-job \
+  --name "$JOB" \
+  --role "arn:aws:iam::${ACCOUNT_ID}:role/$ROLE" \
+  --glue-version "4.0" \
+  --number-of-workers 2 \
+  --worker-type G.1X \
+  --command "Name=glueetl,ScriptLocation=s3://$BUCKET/scripts/raw_to_clean.py,PythonVersion=3"
+
+RUN_ID=$(aws glue start-job-run \
+  --job-name "$JOB" \
+  --arguments "{\"--INPUT\":\"s3://$BUCKET/raw/premier_raw/\",\"--OUTPUT\":\"s3://$BUCKET/clean/premier_clean/\"}" \
+  --query 'JobRunId' --output text)
+
+echo "Glue Job Run ID: $RUN_ID"
+aws glue get-job-run --job-name "$JOB" --run-id "$RUN_ID" --query 'JobRun.JobRunState'
+aws s3 ls "s3://$BUCKET/clean/premier_clean/"
+```
+
+</details>
+
+## 6. Catalogar a camada Clean com outro Glue Crawler
+
+**Porquê:** a Clean agora contém dados padronizados em Parquet. O Crawler registra os nomes e tipos das colunas no Glue Data Catalog para o Athena consultar essa camada.
+
+**No console:**
+
+1. No AWS Glue, entre em **Data Catalog > Crawlers** e clique em **Create crawler**.
+2. **Name:** `crawler-city-clean`. Avance.
+3. Em **Data source**, escolha **S3** e informe a pasta:
+   `s3://SEU-BUCKET/clean/premier_clean/`
+4. Em **IAM role**, escolha `GlueManchesterCityRole`.
+5. Em **Target database**, escolha `datalake_city`.
+6. Deixe **Crawler schedule** como **On demand** e crie o Crawler.
+7. Selecione `crawler-city-clean` e clique em **Run**.
+8. Aguarde o estado voltar para **Ready**.
+
+**Como saber que deu certo:** em **Data Catalog > Tables**, aparece a tabela `premier_clean` no database `datalake_city`, com as colunas:
+
+| Coluna | Tipo esperado |
+|---|---|
+| `data` | `date` |
+| `mandante` | `string` |
+| `visitante` | `string` |
+| `gols_mandante` | `int` |
+| `gols_visitante` | `int` |
+
+<details>
+<summary>Prefere o terminal? Criar e executar o Crawler Clean com AWS CLI</summary>
+
+```bash
+aws glue create-crawler \
+  --name crawler-city-clean \
+  --role "arn:aws:iam::${ACCOUNT_ID}:role/$ROLE" \
+  --database-name "$DB" \
+  --targets "{\"S3Targets\":[{\"Path\":\"s3://$BUCKET/clean/premier_clean/\"}]}"
+
+aws glue start-crawler --name crawler-city-clean
+aws glue get-crawler --name crawler-city-clean --query 'Crawler.State'
+```
+
+</details>
+
+## 7. Criar a camada Curated: uma linha por jogo do Manchester City
+
+**Porquê:** a camada **Curated** transforma a perspectiva do jogo (mandante × visitante) na perspectiva do clube. Cada linha passa a mostrar os gols feitos e sofridos pelo Manchester City, independentemente de jogar em casa ou fora.
+
+A Curated será criada com **CTAS no Athena**, gravada em Parquet e particionada por `year` e `month`. O CTAS também registra a tabela no Glue Data Catalog.
+
+### 7a. Configurar o local de resultados do Athena
 
 1. Abra o [Amazon Athena](https://console.aws.amazon.com/athena/) na região `us-east-1`.
 2. Entre no **Query editor**.
-3. Em **Settings > Manage**, configure **Query result location** como `s3://SEU-BUCKET/athena-results/`, substituindo `SEU-BUCKET` pelo nome criado no passo 0. Salve.
-4. Execute o SQL abaixo, também disponível em `consultas-manchester-city.sql`.
+3. Abra **Settings > Manage**.
+4. Em **Query result location**, informe `s3://SEU-BUCKET/athena-results/`.
+5. Clique em **Save**.
+
+Esse caminho guarda os resultados das consultas. Ele é separado de `curated/manchester_city/`, que armazenará a tabela final.
+
+### 7b. Executar o CTAS da Curated
+
+No Query editor, selecione o database `datalake_city` e execute o SQL abaixo, substituindo `SEU-BUCKET` pelo bucket real:
 
 ```sql
-CREATE DATABASE IF NOT EXISTS datalake_mancity;
-
-CREATE EXTERNAL TABLE datalake_mancity.raw_premier (
-    raw_date string,
-    hometeam string,
-    awayteam string,
-    fthg string,
-    ftag string
-)
-ROW FORMAT SERDE 'org.apache.hadoop.hive.serde2.OpenCSVSerde'
-WITH SERDEPROPERTIES (
-    'separatorChar' = ',',
-    'quoteChar' = '"',
-    'escapeChar' = '\\'
-)
-STORED AS TEXTFILE
-LOCATION 's3://SEU-BUCKET/raw/premier/'
-TBLPROPERTIES ('skip.header.line.count' = '1');
-```
-
-**Como saber que deu certo:** no Athena, o database `datalake_mancity` aparece na lista. A tabela `raw_premier` deve aparecer dentro dele.
-
-Valide a leitura:
-
-```sql
-SELECT *
-FROM datalake_mancity.raw_premier
-LIMIT 10;
-
-SELECT COUNT(*) AS total_linhas_raw
-FROM datalake_mancity.raw_premier;
-```
-
-O total esperado é **380 jogos**. Se aparecer uma linha com os nomes das colunas ou os campos ficarem deslocados, confira o cabeçalho e o delimitador do arquivo.
-
-> **Importante:** substitua `SEU-BUCKET` pelo bucket real em todos os comandos SQL deste roteiro. O Athena não interpreta automaticamente a variável `$BUCKET` do terminal.
-
-## 3. Transformar Raw → Clean com CTAS
-
-**Porquê:** a camada **Clean** corrige os tipos, padroniza os nomes dos times e remove registros sem data ou placar válido. A data passa a ser `DATE` e os gols passam a ser `INTEGER`. O resultado será armazenado em Parquet com compressão Snappy.
-
-A limpeza também consolida espaços repetidos nos nomes. Isso é relevante porque os nomes dos clubes no CSV podem aparecer com espaços excedentes; por exemplo, `Manchester   City FC` deve virar `Manchester City FC`.
-
-No Athena, execute:
-
-```sql
-CREATE TABLE datalake_mancity.clean_matches
+CREATE TABLE datalake_city.manchester_city
 WITH (
     format = 'PARQUET',
-    parquet_compression = 'SNAPPY',
-    external_location = 's3://SEU-BUCKET/clean/matches/'
+    write_compression = 'SNAPPY',
+    external_location = 's3://SEU-BUCKET/curated/manchester_city/',
+    partitioned_by = ARRAY['year', 'month']
 )
 AS
-WITH parsed AS (
+WITH jogos_clube AS (
+    -- Manchester City como mandante: os gols da casa são os gols do City.
     SELECT
-        CAST(TRY(date_parse(trim(raw_date), '%Y-%m-%d')) AS DATE) AS match_date,
-        trim(regexp_replace(hometeam, ' +', ' ')) AS hometeam,
-        trim(regexp_replace(awayteam, ' +', ' ')) AS awayteam,
-        TRY_CAST(trim(fthg) AS INTEGER) AS fthg,
-        TRY_CAST(trim(ftag) AS INTEGER) AS ftag
-    FROM datalake_mancity.raw_premier
-)
-SELECT
-    match_date,
-    hometeam,
-    awayteam,
-    fthg,
-    ftag
-FROM parsed
-WHERE match_date IS NOT NULL
-  AND fthg IS NOT NULL
-  AND ftag IS NOT NULL;
-```
-
-**Como saber que deu certo:** a tabela `clean_matches` aparece no database `datalake_mancity` e o S3 contém arquivos `.parquet` em `clean/matches/`.
-
-Valide os tipos, a quantidade e o nome do clube:
-
-```sql
-SELECT *
-FROM datalake_mancity.clean_matches
-LIMIT 10;
-
-SELECT COUNT(*) AS total_linhas_clean
-FROM datalake_mancity.clean_matches;
-
-SELECT DISTINCT hometeam
-FROM datalake_mancity.clean_matches
-WHERE hometeam LIKE '%Manchester City%';
-```
-
-O esperado é que todos os registros válidos sejam mantidos — neste conjunto, 380 linhas — e que o nome apareça padronizado como `Manchester City FC`.
-
-> **Atenção ao CTAS:** o caminho informado em `external_location` precisa estar vazio antes da criação. Se for repetir o passo, apague primeiro os arquivos do prefixo `clean/matches/` e remova a tabela anterior do catálogo.
-
-## 4. Criar a camada Curated: uma linha por jogo do Manchester City
-
-**Porquê:** a camada **Curated** não é apenas uma cópia limpa dos jogos. Ela muda a perspectiva: cada linha representa um jogo do Manchester City, independentemente de ele ter sido mandante ou visitante.
-
-A tabela terá as colunas:
-
-| Coluna | Significado |
-|---|---|
-| `data` | Data do jogo |
-| `adversario` | Clube adversário |
-| `casa` | `true` se o Manchester City foi mandante; `false` se foi visitante |
-| `gols_pro` | Gols marcados pelo Manchester City |
-| `gols_contra` | Gols sofridos pelo Manchester City |
-| `pontos` | 3 por vitória, 1 por empate e 0 por derrota |
-| `year` | Ano da partida, usado como partição |
-| `month` | Mês da partida, usado como partição |
-
-Execute o CTAS:
-
-```sql
-CREATE TABLE datalake_mancity.man_city_matches
-WITH (
-    format = 'PARQUET',
-    parquet_compression = 'SNAPPY',
-    partitioned_by = ARRAY['year', 'month'],
-    external_location = 's3://SEU-BUCKET/curated/man_city_matches/'
-)
-AS
-WITH club_games AS (
-    -- Quando o Manchester City é mandante
-    SELECT
-        match_date AS data,
-        awayteam AS adversario,
+        data,
+        visitante AS adversario,
         true AS casa,
-        fthg AS gols_pro,
-        ftag AS gols_contra
-    FROM datalake_mancity.clean_matches
-    WHERE hometeam = 'Manchester City FC'
+        gols_mandante AS gols_pro,
+        gols_visitante AS gols_contra
+    FROM datalake_city.premier_clean
+    WHERE mandante = 'Manchester City FC'
 
     UNION ALL
 
-    -- Quando o Manchester City é visitante: inverte gols a favor e contra
+    -- Manchester City como visitante: os gols do visitante são os gols do City.
     SELECT
-        match_date AS data,
-        hometeam AS adversario,
+        data,
+        mandante AS adversario,
         false AS casa,
-        ftag AS gols_pro,
-        fthg AS gols_contra
-    FROM datalake_mancity.clean_matches
-    WHERE awayteam = 'Manchester City FC'
+        gols_visitante AS gols_pro,
+        gols_mandante AS gols_contra
+    FROM datalake_city.premier_clean
+    WHERE visitante = 'Manchester City FC'
 ),
-scored AS (
+com_pontos AS (
     SELECT
         data,
         adversario,
@@ -202,7 +458,7 @@ scored AS (
             WHEN gols_pro = gols_contra THEN 1
             ELSE 0
         END AS pontos
-    FROM club_games
+    FROM jogos_clube
 )
 SELECT
     data,
@@ -213,63 +469,61 @@ SELECT
     pontos,
     CAST(year(data) AS VARCHAR) AS year,
     date_format(data, '%m') AS month
-FROM scored;
+FROM com_pontos;
 ```
 
-**Por que as colunas de partição ficam no final?** No CTAS do Athena, as colunas usadas em `partitioned_by` devem ser as últimas colunas do `SELECT`. Por isso `year` e `month` aparecem no final.
+**Atenção:** as colunas de partição (`year` e `month`) precisam ser as últimas colunas do `SELECT`. O prefixo de destino `curated/manchester_city/` deve estar vazio antes da criação. Se estiver repetindo o CTAS, remova a tabela antiga do catálogo e esvazie o prefixo S3 antes de executar novamente.
 
-**Como saber que deu certo:** a tabela `man_city_matches` aparece no database e o S3 contém pastas semelhantes a `year=2024/month=08/` dentro de `curated/man_city_matches/`.
+**Como saber que deu certo:**
 
-Faça estas validações:
+- A tabela `manchester_city` aparece no database `datalake_city` no Athena e no Glue Data Catalog.
+- O bucket contém arquivos Parquet em `curated/manchester_city/`.
+- Dentro do prefixo Curated, há partições em caminhos como `year=2024/month=08/`.
+
+### 7c. Validar a camada Curated
+
+Execute estas consultas no Athena:
 
 ```sql
 SELECT COUNT(*) AS jogos_do_clube
-FROM datalake_mancity.man_city_matches;
+FROM datalake_city.manchester_city;
 
 SELECT *
-FROM datalake_mancity.man_city_matches
+FROM datalake_city.manchester_city
 ORDER BY data;
 
 SELECT casa, COUNT(*) AS quantidade
-FROM datalake_mancity.man_city_matches
+FROM datalake_city.manchester_city
 GROUP BY casa;
 
 SELECT year, month, COUNT(*) AS jogos, SUM(pontos) AS pontos
-FROM datalake_mancity.man_city_matches
+FROM datalake_city.manchester_city
 GROUP BY year, month
 ORDER BY year, month;
 ```
 
-O Manchester City deve ter **38 linhas**, uma por jogo na temporada. Confira também partidas em casa e fora. A soma das quantidades por `casa` precisa ser 38.
+**Resultado esperado:** 38 linhas na tabela `manchester_city`, uma por partida do Manchester City na temporada.
 
-## 5. Responder às oito perguntas com Athena
+## 8. Responder às oito perguntas usando Athena
 
-**Porquê:** agora as consultas usam a visão do clube. Não é necessário inverter mandante/visitante novamente: `gols_pro`, `gols_contra`, `pontos` e `casa` já estão na perspectiva do Manchester City.
+**Porquê:** a Curated já está na perspectiva do Manchester City. Portanto, as consultas não precisam recalcular mandante/visitante: usam diretamente `gols_pro`, `gols_contra`, `pontos` e `casa`.
 
-Execute as oito consultas do arquivo `consultas-manchester-city.sql`. Elas correspondem às chaves que devem ser preenchidas no campo `respostas` do `entrega.json`.
+No Athena, execute as oito consultas da seção **4** do arquivo `consultas-manchester-city-aws.sql`. Copie os resultados para o campo `respostas` do `entrega.json` oficial.
 
-| Chave do `entrega.json` | O que copiar do resultado |
+| Chave | Significado |
 |---|---|
-| `jogos` | Quantidade de linhas/jogos |
-| `pontos` | Soma de `pontos` |
-| `saldo_gols` | Soma de gols pró menos gols contra |
-| `pontos_casa` | Pontos somados nos jogos com `casa = true` |
-| `pontos_fora` | Pontos somados nos jogos com `casa = false` |
+| `jogos` | Quantidade de partidas do City |
+| `pontos` | Pontuação total da temporada |
+| `saldo_gols` | Gols pró menos gols contra |
+| `pontos_casa` | Pontos nos jogos em que o City foi mandante |
+| `pontos_fora` | Pontos nos jogos em que o City foi visitante |
 | `maior_vitoria_saldo` | Maior diferença de gols em uma vitória |
-| `melhor_mes` | Mês com mais pontos, no formato `AAAA-MM` |
-| `maior_sequencia_invicta` | Maior sequência de vitórias/empates consecutivos |
+| `melhor_mes` | Mês com mais pontos (`AAAA-MM`); em empate, o mês mais antigo |
+| `maior_sequencia_invicta` | Maior quantidade de partidas consecutivas sem derrota |
 
-**Critério do melhor mês:** a consulta ordena primeiro pelos pontos em ordem decrescente e, em caso de empate, pelo mês em ordem crescente. Assim, retorna o mês mais antigo entre os empatados.
+**Resultados esperados para conferência, calculados sobre os jogos fornecidos:**
 
-**Critério de sequência invicta:** vitória e empate contam como jogos sem derrota; uma derrota encerra a sequência. A consulta usa uma função de janela para identificar os blocos entre derrotas.
-
-Anote os resultados exatamente como retornados pelo Athena. O arquivo `entrega.json` deve seguir a estrutura do modelo oficial do trabalho; não crie outro formato por conta própria.
-
-### Resultado esperado para conferência
-
-Calculando os jogos do Manchester City que aparecem no CSV enviado, os resultados esperados são:
-
-| Chave | Valor esperado |
+| Chave | Resultado |
 |---|---:|
 | `jogos` | 38 |
 | `pontos` | 71 |
@@ -280,104 +534,45 @@ Calculando os jogos do Manchester City que aparecem no CSV enviado, os resultado
 | `melhor_mes` | `2025-04` |
 | `maior_sequencia_invicta` | 10 |
 
-No objeto `respostas` do modelo oficial, os valores devem corresponder a este trecho:
+A soma de pontos do Manchester City em dezembro de 2024, usada na etapa de medição, é **8 pontos**.
 
-```json
-{
-  "jogos": 38,
-  "pontos": 71,
-  "saldo_gols": 28,
-  "pontos_casa": 42,
-  "pontos_fora": 29,
-  "maior_vitoria_saldo": 6,
-  "melhor_mes": "2025-04",
-  "maior_sequencia_invicta": 10
-}
-```
+## 9. Medir CSV × Parquet particionado
 
-A consulta de medição em dezembro de 2024 também deve retornar **8 pontos** nas duas camadas. Esses números são uma conferência calculada a partir dos jogos do City fornecidos na mensagem; os bytes lidos e os Query execution IDs só podem ser preenchidos depois de executar as consultas na sua conta AWS.
+**Porquê:** esta etapa demonstra, com o campo **Data scanned** do Athena, a diferença de leitura entre o CSV original e a Curated em Parquet particionado.
 
-## 6. Medir CSV x Parquet particionado
+Será usada a mesma pergunta nas duas tabelas: **quantos pontos o Manchester City conquistou em dezembro de 2024?** As duas consultas precisam retornar `8`.
 
-**Porquê:** esta etapa demonstra o ganho de armazenar os dados em formato colunar e particionar por ano e mês. A comparação será feita com a pontuação do Manchester City em dezembro de 2024.
+### 9a. Executar a consulta sobre Raw (CSV)
 
-Rode primeiro a consulta na Raw. Ela precisa interpretar o placar, identificar se o City foi mandante ou visitante e calcular os pontos:
+No Athena, execute a consulta **9.1** do arquivo `consultas-manchester-city-aws.sql`. Ela lê o CSV, identifica o Manchester City como mandante ou visitante e calcula os pontos a partir do placar.
 
-```sql
-WITH matches AS (
-    SELECT
-        trim(regexp_replace(hometeam, ' +', ' ')) AS home_team,
-        trim(regexp_replace(awayteam, ' +', ' ')) AS away_team,
-        TRY_CAST(trim(fthg) AS INTEGER) AS home_goals,
-        TRY_CAST(trim(ftag) AS INTEGER) AS away_goals
-    FROM datalake_mancity.raw_premier
-    WHERE substr(trim(raw_date), 1, 7) = '2024-12'
-),
-city_matches AS (
-    SELECT *
-    FROM matches
-    WHERE home_team = 'Manchester City FC'
-       OR away_team = 'Manchester City FC'
-)
-SELECT
-    SUM(
-        CASE
-            WHEN home_team = 'Manchester City FC' THEN
-                CASE
-                    WHEN home_goals > away_goals THEN 3
-                    WHEN home_goals = away_goals THEN 1
-                    ELSE 0
-                END
-            ELSE
-                CASE
-                    WHEN away_goals > home_goals THEN 3
-                    WHEN away_goals = home_goals THEN 1
-                    ELSE 0
-                END
-        END
-    ) AS pontos_dezembro_2024
-FROM city_matches
-WHERE home_goals IS NOT NULL
-  AND away_goals IS NOT NULL;
-```
+Depois da execução:
 
-Depois rode a consulta equivalente na Curated. Aqui, a pontuação já está pronta e o filtro pelas partições restringe a leitura a dezembro de 2024:
+1. Abra os detalhes da consulta ou a aba **Query stats**.
+2. Anote o campo **Data scanned**.
+3. Copie o **Query execution ID**.
 
-```sql
-SELECT SUM(pontos) AS pontos_dezembro_2024
-FROM datalake_mancity.man_city_matches
-WHERE year = '2024'
-  AND month = '12';
-```
+### 9b. Executar a mesma pergunta sobre Curated (Parquet particionado)
 
-**Os dois resultados precisam ser iguais.** Para cada consulta:
+Execute a consulta **9.2** do mesmo arquivo SQL. Ela soma `pontos` e filtra diretamente `year = '2024'` e `month = '12'`.
 
-1. Abra a aba **Query stats** no Athena.
-2. Anote o valor de **Data scanned** (ou **Data processed**, conforme a interface) em bytes.
-3. Abra os detalhes da consulta e copie o respectivo **Query execution ID**.
-4. Registre os bytes em `bytes_csv` e `bytes_parquet_particionado` e guarde os IDs em `athena_query_ids` no `entrega.json`.
+Depois da execução, anote novamente **Data scanned** e o **Query execution ID**.
 
-Também é possível consultar os bytes pela AWS CLI:
+**Como saber que deu certo:** as duas consultas retornam `8`, mas a consulta na Curated deve ler menos dados. Isso ocorre porque Parquet é colunar e comprimido, e o filtro de partição permite ao Athena ignorar os meses/anos que não precisam ser lidos (*partition pruning*).
+
+Guarde os dois valores de bytes e os IDs das consultas. O enunciado exige no mínimo três IDs no campo `athena_query_ids`; use também IDs das consultas de respostas/validações.
+
+Para conferir os bytes por CLI, substitua `ID-DA-CONSULTA` pelo ID registrado no Athena:
 
 ```bash
 aws athena get-query-execution \
-  --query-execution-id ID_DA_CONSULTA_CSV \
-  --query 'QueryExecution.Statistics.DataScannedInBytes' \
-  --output text
-
-aws athena get-query-execution \
-  --query-execution-id ID_DA_CONSULTA_PARQUET \
-  --query 'QueryExecution.Statistics.DataScannedInBytes' \
-  --output text
+  --query-execution-id ID-DA-CONSULTA \
+  --query 'QueryExecution.Statistics.DataScannedInBytes'
 ```
 
-Inclua pelo menos **3 Query execution IDs** no `entrega.json`. Guarde os IDs das duas consultas de medição e de pelo menos uma consulta de resposta.
+## 10. Documentar e validar a entrega
 
-**O que explicar no README:** CSV é um formato textual e não colunar; para a consulta Raw, o Athena precisa ler o arquivo e avaliar os campos para encontrar os jogos e calcular os pontos. Parquet organiza os dados por colunas, permitindo ler apenas as informações necessárias. Além disso, o filtro `year = '2024' AND month = '12'` permite o *partition pruning*: partições de outros meses/anos são descartadas antes da leitura. O resultado esperado é que a consulta Curated leia menos bytes.
-
-## 7. Documentar e montar a entrega
-
-A pasta final deve conter os arquivos do `trabalho-modelo/` oficial:
+A pasta final precisa conter os arquivos do modelo oficial do trabalho:
 
 ```text
 minha-entrega/
@@ -386,72 +581,85 @@ minha-entrega/
 └── consultas.sql
 ```
 
-Use `consultas-manchester-city.sql` deste roteiro como base para o `consultas.sql` da entrega. Mantenha os comentários e inclua as consultas/DDL que reproduzem a criação das tabelas e as oito respostas.
+- **`entrega.json`:** identificação, oito respostas, `athena_query_ids`, `bytes_csv` e `bytes_parquet_particionado`. Use a estrutura do modelo oficial; não invente campos diferentes.
+- **`README.md`:** inclua as seções **Arquitetura**, **Decisões**, **Comparação CSV x Parquet** e **Limpeza**. O arquivo `README-manchester-city-aws-template.md` preparado junto deste roteiro pode servir de base.
+- **`consultas.sql`:** coloque todas as consultas executadas e os DDLs/CTAS usados, com comentários. Use o arquivo `consultas-manchester-city-aws.sql` como base e acrescente consultas extras que tenha executado.
 
-No `README.md`, use as seções exigidas pelo enunciado:
-
-- **Arquitetura:** descreva o caminho `CSV no S3 (Raw) → CTAS/Parquet (Clean) → CTAS/Parquet particionado (Curated) → Athena`.
-- **Decisões:** explique a escolha por CTAS no Athena, a padronização dos nomes, os tipos de dados, o Parquet/Snappy e as partições `year` e `month`.
-- **Comparação CSV x Parquet:** informe a consulta usada, os dois valores de bytes lidos e explique leitura colunar e *partition pruning*.
-- **Limpeza:** liste o bucket, database/tabelas e quaisquer outros recursos removidos.
-
-Na justificativa da ferramenta, registre que o CTAS foi escolhido porque as transformações são expressáveis em SQL e a rota é aceita pelo enunciado como alternativa ao Glue Job/Crawler. Se você optar por Glue em vez de CTAS, descreva a execução real que fez — não declare recursos que não utilizou.
-
-## 8. Validar a entrega
-
-Na raiz do repositório da disciplina, execute o validador indicado no trabalho:
+Antes de entregar, rode a autoconferência no repositório oficial da disciplina:
 
 ```bash
 python3 tools/trabalho/trabalho.py validar minha-entrega --disciplina gdbd
 ```
 
-Corrija os problemas de estrutura ou formato apontados. A autoconferência não garante que as oito respostas estejam matematicamente corretas; confira os resultados e as consultas no Athena.
+A autoconferência verifica formato e estrutura, mas não garante que as respostas de negócio estejam certas. Compare-as com os resultados esperados da seção 8.
 
-## 9. Limpeza dos recursos AWS
+## 11. Limpeza dos recursos AWS
 
-**Porquê:** remover os arquivos evita manter recursos desnecessários na conta.
+**Porquê:** o trabalho pede a remoção dos recursos ao final. O Glue Job é o componente com custo de computação mais relevante; o Athena cobra conforme os dados lidos.
 
-Primeiro, no Athena, remova as tabelas e o database:
+Faça a limpeza somente depois de salvar o README, as respostas, os IDs e os bytes medidos.
 
-```sql
-DROP TABLE IF EXISTS datalake_mancity.man_city_matches;
-DROP TABLE IF EXISTS datalake_mancity.clean_matches;
-DROP TABLE IF EXISTS datalake_mancity.raw_premier;
-DROP DATABASE IF EXISTS datalake_mancity;
-```
+### 11a. Apagar os Crawlers, o Glue Job, as tabelas e o database
 
-Depois, no CloudShell, esvazie e remova o bucket:
+No console AWS Glue:
+
+1. Em **Data Catalog > Crawlers**, exclua `crawler-city-raw` e `crawler-city-clean`.
+2. Em **ETL jobs**, exclua `job-city-raw-to-clean`.
+3. Em **Data Catalog > Tables**, exclua `premier_raw`, `premier_clean` e `manchester_city`.
+4. Em **Data Catalog > Databases**, exclua `datalake_city`.
+
+### 11b. Esvaziar e apagar o bucket
+
+No CloudShell:
 
 ```bash
 aws s3 rm "s3://$BUCKET" --recursive
 aws s3 rb "s3://$BUCKET"
 ```
 
-Se você criou outros recursos durante tentativas — por exemplo, Glue Jobs, Crawlers ou roles específicas — remova-os também. Registre no README o que foi efetivamente apagado.
+Isso também remove os arquivos de resultados do Athena e os scripts que foram colocados no bucket.
 
-**Como saber que terminou:** o bucket não aparece mais no S3 e o database/tabelas do trabalho não aparecem mais no Athena/Glue Data Catalog.
+### 11c. Remover a role IAM criada para este trabalho
+
+Como a role deste roteiro é exclusiva (`GlueManchesterCityRole`), remova a política em linha, desanexe a política gerenciada e apague a role:
+
+```bash
+aws iam delete-role-policy \
+  --role-name "$ROLE" \
+  --policy-name ManchesterCityS3Access
+
+aws iam detach-role-policy \
+  --role-name "$ROLE" \
+  --policy-arn arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+
+aws iam delete-role --role-name "$ROLE"
+```
+
+**Como saber que terminou:** o bucket não aparece mais no S3; os Crawlers e o Job não aparecem no Glue; o database e suas tabelas não aparecem no Data Catalog; e a role não aparece mais no IAM.
+
+No README, liste explicitamente o bucket, os dois Crawlers, o Glue Job, as três tabelas, o database, a role e os resultados do Athena que foram apagados.
 
 ---
 
-## Resumo da arquitetura
+## Resumo da arquitetura construída
 
 ```text
 CSV original
-    │
-    ▼
-S3 / raw/premier/ + tabela raw_premier (CSV)
-    │
-    │ Athena CTAS: tipagem, validação e padronização
-    ▼
-S3 / clean/matches/ + tabela clean_matches (Parquet)
-    │
-    │ Athena CTAS: perspectiva Manchester City + pontos
-    ▼
-S3 / curated/man_city_matches/ + tabela man_city_matches
-    (Parquet particionado por year e month)
-    │
-    ▼
-8 respostas + comparação Data scanned no Athena
+    |
+    v
+S3 / raw/premier_raw/  -------- Glue Crawler --------> Glue Catalog: premier_raw
+    |
+    | Glue Job (PySpark: tipos, nomes, filtros)
+    v
+S3 / clean/premier_clean/ ----- Glue Crawler --------> Glue Catalog: premier_clean
+    |
+    | Athena CTAS (visão do Manchester City)
+    v
+S3 / curated/manchester_city/ (Parquet + year/month)
+    |
+    v
+Glue Data Catalog: manchester_city
+    |
+    v
+Athena: 8 respostas + comparação Data scanned
 ```
-
-**Observação:** o CTAS grava os arquivos no S3 e registra a tabela no catálogo. Os diretórios informados em `external_location` devem estar vazios antes de executar cada CTAS.
