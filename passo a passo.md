@@ -55,7 +55,7 @@ Agora defina as variáveis que serão usadas nos próximos passos:
 ```bash
 export REGION="us-east-1"
 export ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-export BUCKET="gdbd-mancity-${ACCOUNT_ID}-$RANDOM"
+export BUCKET="gdbd-projeto-rfs3199"
 export DB="datalake_city"
 export ROLE="GlueManchesterCityRole"
 export JOB="job-city-raw-to-clean"
