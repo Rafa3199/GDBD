@@ -90,24 +90,24 @@ ORDER BY year, month;
 
 -- 3.1 jogos
 SELECT COUNT(*) AS jogos
-FROM datalake_mancity.man_city_matches;
+FROM datalake_city.manchester_city;
 
 -- 3.2 pontos
 SELECT SUM(pontos) AS pontos
-FROM datalake_mancity.man_city_matches;
+FROM datalake_city.manchester_city;
 
 -- 3.3 saldo_gols
 SELECT SUM(gols_pro) - SUM(gols_contra) AS saldo_gols
-FROM datalake_mancity.man_city_matches;
+FROM datalake_city.manchester_city;
 
 -- 3.4 pontos_casa
 SELECT SUM(pontos) AS pontos_casa
-FROM datalake_mancity.man_city_matches
+FROM datalake_city.manchester_city
 WHERE casa = true;
 
 -- 3.5 pontos_fora
 SELECT SUM(pontos) AS pontos_fora
-FROM datalake_mancity.man_city_matches
+FROM datalake_city.manchester_city
 WHERE casa = false;
 
 -- 3.6 maior_vitoria_saldo
@@ -115,14 +115,14 @@ SELECT COALESCE(
     MAX(CASE WHEN gols_pro > gols_contra THEN gols_pro - gols_contra END),
     0
 ) AS maior_vitoria_saldo
-FROM datalake_mancity.man_city_matches;
+FROM datalake_city.manchester_city;
 
 -- 3.7 melhor_mes
 -- Em caso de empate de pontos, o mês mais antigo vence.
 SELECT
     date_format(data, '%Y-%m') AS melhor_mes,
     SUM(pontos) AS pontos_no_mes
-FROM datalake_mancity.man_city_matches
+FROM datalake_city.manchester_city
 GROUP BY 1
 ORDER BY pontos_no_mes DESC, melhor_mes ASC
 LIMIT 1;
@@ -138,7 +138,7 @@ WITH partidas AS (
                 ORDER BY data
                 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
             ) AS grupo
-    FROM datalake_mancity.man_city_matches
+    FROM datalake_city.manchester_city
 ),
 sequencias AS (
     SELECT
