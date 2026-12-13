@@ -8,18 +8,6 @@
 
 ## 0. Preparar o ambiente
 
-Você precisa do CSV original com os 380 jogos da Premier League 2024/25. Coloque o arquivo na pasta de trabalho e dê a ele o nome `premier.csv`.
-
-O arquivo deve ser um CSV de verdade, com vírgulas como separador e este cabeçalho:
-
-```csv
-Date,HomeTeam,AwayTeam,FTHG,FTAG
-```
-
-Não copie a tabela Markdown com os caracteres `|`; use o arquivo `.csv` original. Os campos de gols representam os gols do mandante (`FTHG`) e do visitante (`FTAG`).
-
-Abra o [AWS CloudShell](https://us-east-1.console.aws.amazon.com/cloudshell/home?region=us-east-1) ou um terminal com AWS CLI configurada. No CloudShell, use **Actions > Upload file** para enviar `premier.csv`.
-
 Defina as variáveis:
 
 ```bash
@@ -31,7 +19,6 @@ export DB="datalake_mancity"
 echo "Bucket: $BUCKET"
 echo "Database: $DB"
 ```
-
 Anote o nome do bucket. Ele será usado nos próximos passos.
 
 ## 1. Criar o bucket e carregar a camada Raw
