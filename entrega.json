@@ -1,23 +1,28 @@
 {
   "disciplina": "gdbd",
   "integrantes": [
-    { "matricula": "2024001", "nome": "Nome do aluno" }
+    { "matricula": "2025000652", "nome": "Rafael Ferreira Salgado" }
   ],
   "clube": "Rode: python3 tools/trabalho/trabalho.py clube 2025000652",
   "respostas": {
-    "jogos": 0,
-    "pontos": 0,
-    "saldo_gols": 0,
-    "pontos_casa": 0,
-    "pontos_fora": 0,
-    "maior_vitoria_saldo": 0,
-    "melhor_mes": "AAAA-MM",
-    "maior_sequencia_invicta": 0
+    "jogos": 38,
+    "pontos": 71,
+    "saldo_gols": 28,
+    "pontos_casa": 42,
+    "pontos_fora": 29,
+    "maior_vitoria_saldo": 6,
+    "melhor_mes": "2025-04",
+    "maior_sequencia_invicta": 10
   },
   "athena_query_ids": [
-    "00000000-0000-0000-0000-000000000000",
-    "00000000-0000-0000-0000-000000000000",
-    "00000000-0000-0000-0000-000000000000"
+    "829fa816-f296-4700-a23e-58e44b34071f",
+    "2ed728d5-5eb8-4e96-b691-c88c1f2ea3ef",
+    "98eab94e-326c-4dd2-ba12-b7c0c5867950",
+    "7c233235-a938-44f7-996d-206be789e517",
+    "0cd7f62d-4746-45f3-89ce-fb0cf79204df",
+    "50eafd60-13f3-47b5-aaab-f2e3a12503d9",
+    "39ddfb59-8b39-4548-b4af-faf2b1d63cfd",
+    "c296c5a7-a547-46bb-918d-9bacaff62a54"
   ],
   "bytes_csv": 0,
   "bytes_parquet_particionado": 0
