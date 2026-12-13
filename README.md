@@ -21,7 +21,7 @@ O formato Parquet foi escolhido por ser colunar e permitir leitura seletiva das 
 | jogos_raw | CSV | não | 22.2 KB |
 | jogos_curated | Parquet | sim (`year`, `month`) | 7.43 KB |
 
-Os resultados devem ser iguais. A consulta na Raw precisa ler o arquivo textual e calcular os pontos a partir do placar e da condição de mandante/visitante. Na Curated, os pontos já estão calculados. Como o formato é Parquet, o Athena pode ler apenas as colunas necessárias; além disso, o filtro por `year` e `month` permite o *partition pruning*, descartando os demais meses antes da leitura.
+Os resultados mostram que a consulta com o .parquet estruturado consome bem menos dados, logo passa a ser mais barato, apesar dos resultados serem exatamente iguais.
 
 ## Limpeza
 
