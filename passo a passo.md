@@ -20,13 +20,9 @@ O roteiro segue o enunciado: Raw deve conter os 380 jogos; Clean deve corrigir o
 
 ## 0. Preparar o CSV e definir as variáveis
 
-Você precisa do CSV dos 380 jogos da Premier League 2024/25, com este cabeçalho:
+Você precisa do CSV dos 380 jogos da Premier League 2024/25.
 
-```csv
-Date,HomeTeam,AwayTeam,FTHG,FTAG
-```
-
-Se já tiver o arquivo `.csv` original, use-o. Não envie uma tabela Markdown com barras `|`: o S3 deve receber um CSV de verdade, separado por vírgulas.
+Se já tiver o arquivo `.csv` original, use-o.
 
 Se precisar gerar o CSV a partir da mesma fonte usada no Lab 07, abra o CloudShell e rode:
 
